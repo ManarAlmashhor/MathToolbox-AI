@@ -1,0 +1,1 @@
+Use the composite trapezoidal rule to integrate x squared plus one, from zero to two. The number of subintervals is eight.

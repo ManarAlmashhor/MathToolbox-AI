@@ -1,0 +1,1 @@
+Use forward difference. Function is x squared. x equals one. Step size is zero point zero one. Order is one.

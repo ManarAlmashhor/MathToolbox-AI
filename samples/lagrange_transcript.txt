@@ -1,0 +1,5 @@
+Use Lagrange interpolation.
+Point one: zero, one.
+Point two: one, two.
+Point three: two, five.
+Target is one point five.

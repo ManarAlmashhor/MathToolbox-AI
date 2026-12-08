@@ -1,0 +1,1 @@
+Use Simpson three eighths to integrate x squared plus two between zero and three. Subintervals is six.

@@ -1,0 +1,1 @@
+Use Euler. Function is x plus y. Initial x is zero. Initial y is one. Step size is zero point one. Steps is six.

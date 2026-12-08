@@ -1,0 +1,1 @@
+Use secant. Function is x squared minus seven. First guess is two. Second guess is three. Tolerance is zero point zero zero zero zero one.

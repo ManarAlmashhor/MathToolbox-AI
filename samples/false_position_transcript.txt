@@ -1,0 +1,1 @@
+Use false position. Function is x squared minus two. Between one and two. Tolerance is zero point zero zero zero one.

@@ -1,0 +1,5 @@
+Use Newton divided differences.
+Point one: zero, two.
+Point two: one, three.
+Point three: three, five.
+Target is two.

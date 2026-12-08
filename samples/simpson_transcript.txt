@@ -1,0 +1,1 @@
+Use Simpson one third to integrate x cubed between zero and two. Subintervals is eight.

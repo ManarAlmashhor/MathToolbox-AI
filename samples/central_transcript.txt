@@ -1,0 +1,1 @@
+Use the central difference method. Function is x cubed. x equals one. Step size is zero point zero one. Order is two.

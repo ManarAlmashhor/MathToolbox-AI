@@ -1,0 +1,3 @@
+Use Gaussian elimination on this augmented matrix.
+Row one: two, one, seven.
+Row two: one, negative one, two.
