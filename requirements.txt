@@ -1,0 +1,2 @@
+# Python 3.9+ with the Tkinter standard-library module.
+# No pip packages are required. Microphone and offline OCR/speech use Windows components.
