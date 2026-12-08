@@ -1,6 +1,6 @@
 # MathToolbox AI
 
-A native Python desktop studio for CS301 numerical methods. The interface uses Tkinter.
+A native Python desktop studio for numerical methods. The interface uses Tkinter.
 
 ## Open the app
 
