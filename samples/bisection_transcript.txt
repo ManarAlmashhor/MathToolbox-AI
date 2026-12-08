@@ -1,0 +1,1 @@
+Use bisection for x cubed minus x minus two. Between one and two. Tolerance zero point zero zero one.
