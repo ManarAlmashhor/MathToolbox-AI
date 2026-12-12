@@ -12,7 +12,7 @@ The app loads Gemini credentials automatically. It checks `GEMINI_API_KEY`, then
 
 Image accepts PNG and JPG. Voice accepts PCM WAV and can record up to 30 seconds on Windows. Choose a microphone, select **Record voice**, and watch the input meter while you speak. Select **Stop recording**, then **Play audio** to check the clip or **Transcribe with Gemini** to interpret it. The app asks for permission to send each file to Google. Google may use free-tier submissions to improve its products. [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing/)
 
-**Windows offline** uses the Windows English OCR and Desktop Speech components. Local image OCR works best on high-contrast printed text with a separate line for each parameter. Windows Desktop Speech availability varies with language components. The voice sample button opens the supplied example transcript if the recorded WAV is unavailable.
+**Windows offline** uses the Windows English OCR and Desktop Speech components. Local image OCR works best on high-contrast printed text with a separate line for each parameter. Windows Desktop Speech availability varies with language components. Voice samples load a bundled WAV or use an installed Windows voice to generate audio. The transcript appears after recognition. If Windows cannot create a sample, record your voice or upload a WAV.
 
 The recognized transcript fills the exercise fields. If you edit the transcript, select **Apply to exercise** to update the fields mentioned in the correction. You can append a specific correction such as `tolerance = 0.0001`, or edit a field directly. Review the parameters and select **Solve exercise**. All numerical calculations run locally in Python.
 
