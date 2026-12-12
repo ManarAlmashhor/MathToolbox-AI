@@ -1,3 +1,4 @@
+import base64
 from io import StringIO
 import json
 from pathlib import Path
@@ -72,11 +73,19 @@ class GeminiAdapter(unittest.TestCase):
     @patch("gemini_input.build_opener")
     def test_voice_transcript(self, opener):
         voice = b"RIFFxxxxWAVEaudiodata"
-        answer = {"source":"Use bisection for x cubed minus two between one and two, tolerance 0.001.",
-                  "method":"bisection","params":{"f":"x^3 - 2"}}
+        transcript = "Use bisection for x cubed minus two between one and two, tolerance 0.001."
+        answer = {"status": "completed", "steps": [{"type": "model_output", "content": [
+            {"type": "text", "text": transcript},
+        ]}]}
         transport = opener.return_value
-        transport.open.return_value = StringIO(json.dumps({"candidates":[{"content":{"parts":[{"text":json.dumps(answer)}]}}]}))
+        transport.open.return_value = StringIO(json.dumps(answer))
         extracted = recognize_with_gemini("voice",voice,self.key,True)
+        self.assertEqual(extracted["source"], transcript)
         self.assertEqual(extracted["params"]["f"],"x^3 - 2")
         request = transport.open.call_args.args[0]
-        self.assertEqual(json.loads(request.data)["contents"][0]["parts"][1]["inlineData"]["mimeType"],"audio/wav")
+        self.assertTrue(request.full_url.endswith("/interactions"))
+        payload = json.loads(request.data)
+        self.assertFalse(payload["store"])
+        audio, = payload["input"]
+        self.assertEqual(audio["mime_type"], "audio/wav")
+        self.assertEqual(base64.b64decode(audio["data"]), voice)
