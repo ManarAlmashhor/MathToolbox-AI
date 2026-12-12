@@ -8,10 +8,16 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from ai_input import interpret, media_format
+from method_catalog import METHODS
 from numerics import ROUTES
 
+API_ROOT = "https://generativelanguage.googleapis.com/v1beta"
 MODEL = "gemini-3.1-flash-lite"
-ENDPOINT = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
+ENDPOINT = f"{API_ROOT}/models/{MODEL}:generateContent"
+VOICE_MODEL = "gemini-transcribe-1"
+VOICE_ENDPOINT = f"{API_ROOT}/interactions"
+VOICE_TIMEOUT_SECONDS = 75
+IMAGE_TIMEOUT_SECONDS = 40
 LOCAL_KEY_PATH = Path(__file__).with_name(".gemini-key")
 # Portable copies on this laptop can reuse the credential from the original setup.
 CONFIGURED_KEY_PATH = Path.home().joinpath(
@@ -66,30 +72,76 @@ def configured_key(override):
     raise ValueError("No saved Gemini key was found. Open the configured MathToolbox app or use Windows offline recognition.")
 
 
+def request_json(endpoint, payload, key, timeout):
+    request = Request(endpoint, data=json.dumps(payload).encode(), headers={
+        "Content-Type": "application/json", "x-goog-api-key": key,
+    }, method="POST")
+    with build_opener(BlockRedirects()).open(request, timeout=timeout) as response:
+        return json.load(response)
+
+
+def transcribe_voice(encoded_audio, mime, key):
+    envelope = request_json(VOICE_ENDPOINT, {
+        "model": VOICE_MODEL,
+        "store": False,
+        "input": [{"type": "audio", "mime_type": mime, "data": encoded_audio}],
+        "generation_config": {"transcription_config": {
+            "mode": "smart",
+            "custom_vocabulary": [entry[1] for entry in METHODS.values()] + ["cubed", "tolerance"],
+        }},
+    }, key, VOICE_TIMEOUT_SECONDS)
+    try:
+        if envelope["status"] != "completed":
+            raise ValueError("Gemini did not finish transcribing this audio. Try again.")
+        source = " ".join(part["text"].strip() for step in envelope["steps"]
+                          if step["type"] == "model_output" for part in step["content"]
+                          if part["type"] == "text").strip()[:4000]
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("Gemini returned an unreadable voice transcript. Try another file.") from exc
+    if not source:
+        raise ValueError("Gemini found no readable speech in this audio.")
+    result = interpret(source)
+    result["source"] = source
+    result["message"] = "Gemini transcribed the audio. Review the transcript and fill in any missing fields."
+    return result
+
+
 def recognize_with_gemini(mode, media, key, consent):
     if not consent:
         raise ValueError("Confirm that this file may be sent to Google Gemini.")
     key = configured_key(key)
     _, mime = media_format(mode,media)
+    encoded_media = base64.b64encode(media).decode("ascii")
     payload = {
         "contents":[{"parts":[{"text":PROMPT},{"inlineData":{"mimeType":mime,
-                      "data":base64.b64encode(media).decode("ascii")}}]}],
+                      "data":encoded_media}}]}],
         "generationConfig":{"responseMimeType":"application/json","maxOutputTokens":2048,
                             "thinkingConfig":{"thinkingLevel":"MINIMAL"}}
     }
-    request = Request(ENDPOINT,data=json.dumps(payload).encode(),headers={
-        "Content-Type":"application/json", "x-goog-api-key":key},method="POST")
+    timeout = VOICE_TIMEOUT_SECONDS if mode == "voice" else IMAGE_TIMEOUT_SECONDS
     try:
-        with build_opener(BlockRedirects()).open(request,timeout=40) as response:
-            envelope = json.load(response)
+        if mode == "voice":
+            try:
+                return transcribe_voice(encoded_media, mime, key)
+            except HTTPError as exc:
+                if exc.code != 404:
+                    raise
+                exc.close()
+                # Older API projects may only have access to the multimodal model.
+        envelope = request_json(ENDPOINT, payload, key, timeout)
     except HTTPError as exc:
         guidance = {400:"Check the key or try a clearer, smaller file.",
                     401:"Check the API key in Google AI Studio.",
                     403:"Check that the API key and model are enabled for your project.",
                     404:"The model is unavailable for this project.",
-                    429:"The request exceeded your Gemini quota. Try again later."}
+                    429:"The request exceeded your Gemini quota. Try again later.",
+                    503:"Gemini is temporarily unavailable. Try again shortly.",
+                    504:"Gemini timed out on its server. Try again with a shorter file."}
         raise ValueError("Gemini returned HTTP "+str(exc.code)+". "+guidance.get(exc.code,"Try again or use Windows recognition.")) from exc
-    except (URLError, TimeoutError) as exc:
+    except (URLError, TimeoutError, ConnectionError) as exc:
+        reason = exc.reason if isinstance(exc, URLError) else exc
+        if isinstance(reason, TimeoutError) and mode == "voice":
+            raise ValueError("Gemini timed out while transcribing. Try again with a shorter audio clip.") from exc
         raise ValueError("The app could not connect to Gemini. You can try Windows offline recognition with this file.") from exc
     except json.JSONDecodeError as exc:
         raise ValueError("Gemini returned an unreadable response. Try recognizing the file again.") from exc
@@ -101,13 +153,20 @@ def recognize_with_gemini(mode, media, key, consent):
             raise ValueError("Gemini found no readable exercise in this file.")
         response = interpret(source[:4000])
         method = raw.get("method")
-        if isinstance(method,str) and method in ROUTES:
+        method_conflict = bool(response["method"] and method in ROUTES
+                               and response["method"] != method) if isinstance(method, str) else False
+        if response["method"] is None and isinstance(method, str) and method in ROUTES:
             response["method"] = method
-        for name,value in raw.get("params",{}).items():
-            if name in FIELDS and type(value) in (str,int,float) and len(str(value)) <= 2000:
-                response["params"][name] = str(value)
+        if not method_conflict:
+            for name, value in raw.get("params", {}).items():
+                if name in FIELDS and type(value) in (str, int, float) and len(str(value)) <= 2000:
+                    # An AI suggestion cannot replace a value in the visible transcript.
+                    response["params"].setdefault(name, str(value))
         response["source"] = source[:4000]
-        response["message"] = "Gemini extracted the exercise. Compare the suggested fields with the source and correct any differences."
+        response["message"] = ("Gemini's suggested method disagreed with the transcript. "
+                               "Review the transcript method and fill in any missing fields."
+                               if method_conflict else "Gemini extracted the exercise. "
+                               "Compare the suggested fields with the source and correct any differences.")
         return response
     except (KeyError,IndexError,TypeError,AttributeError,json.JSONDecodeError) as exc:
         raise ValueError("Gemini did not return an interpretable exercise. Try another file or enter the exercise by hand.") from exc
