@@ -32,7 +32,7 @@ configure_windows_tk()
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from ai_input import interpret, media_format, recognize
+from ai_input import interpret, media_format, prepare_exercise_update, recognize
 from desktop_audio import MAX_SECONDS, WAVE_MAPPER, Recorder, input_devices, synthesize_practice_audio, wav_duration
 from desktop_motion import StudioPreview, TracePlayer
 from desktop_widgets import BACKGROUND, PANEL, FIELD, BORDER, INK, BLUE, MUTED, WHITE, FONT, MONO
@@ -80,7 +80,7 @@ class MathToolbox(tk.Tk):
         self.build()
         self.show_method("bisection")
         self.change_mode("text")
-        self.after(80, self.poll_jobs)
+        self.poll_job_timer = self.after(80, self.poll_jobs)
 
 
     def build(self):
@@ -236,11 +236,32 @@ class MathToolbox(tk.Tk):
         if self.result is not None:
             self.clear_result()
 
+    def transcript_text(self):
+        widget = getattr(self, "transcript", None)
+        if widget is not None and widget.winfo_exists():
+            return widget.get("1.0", "end-1c").strip()
+        return ""
+
+    def has_unapplied_transcript(self):
+        text = self.transcript_text()
+        return text != (self.applied_transcript or "")
+
+    def can_solve(self):
+        return (self.ready_to_solve.get() and not self.has_unapplied_transcript()
+                and all(str(value).strip() for value in self.values().values()))
+
     def update_solve_button(self):
-        ready = self.ready_to_solve.get()
+        ready = self.can_solve()
         self.solve_button.configure(state="normal" if ready else "disabled",
                                     bg=self.accent if ready else blend(FIELD, self.accent, .12),
                                     highlightbackground=self.accent if ready else BORDER)
+
+    def transcript_changed(self, event):
+        widget = event.widget
+        if widget.edit_modified():
+            widget.edit_modified(False)
+            if self.has_unapplied_transcript():
+                self.invalidate()
 
     def apply_method_theme(self, family, method, parameters):
         self.accent = FAMILY_ACCENTS[family]
@@ -365,6 +386,7 @@ class MathToolbox(tk.Tk):
             button(row, "Interpret typed exercise", self.toggle_text).pack(side="left")
             self.text_area = tk.Frame(self.source, bg=PANEL)
             self.transcript = self.textbox(self.text_area, 3)
+            self.transcript.bind("<<Modified>>", self.transcript_changed)
             button(self.text_area, "Apply text", self.apply_text).pack(anchor="w", pady=(4, 1))
             return
 
@@ -400,6 +422,7 @@ class MathToolbox(tk.Tk):
         label(self.text_area, "Review or edit the transcript" if mode == "voice" else "Review or edit the extracted text",
               fg=BLUE, size=9, bold=True).pack(anchor="w")
         self.transcript = self.textbox(self.text_area, 3)
+        self.transcript.bind("<<Modified>>", self.transcript_changed)
         button(self.text_area, "Apply to exercise", self.apply_text, primary=True).pack(anchor="w", pady=(4, 1))
 
     def build_audio_controls(self, parent):
@@ -423,44 +446,25 @@ class MathToolbox(tk.Tk):
             self.transcript.focus_set()
 
     def apply_text(self):
-        text = self.transcript.get("1.0", "end-1c").strip()
+        text = self.transcript_text()
         if not text:
+            self.invalidate()
             self.status.set("Enter exercise text first.")
             return
-        if self.applied_transcript is None:
-            self.handle_interpretation(interpret(text))
-            if self.mode != "text":
-                self.applied_transcript = text
+        try:
+            result = prepare_exercise_update(text, self.applied_transcript, self.method, self.values())
+        except ValueError as exc:
+            self.invalidate()
+            self.status.set(str(exc))
             return
-        if text == self.applied_transcript:
-            self.status.set("The transcript is already applied. Review the exercise fields below.")
-            self.reveal_parameters()
-            return
-
-        previous = interpret(self.applied_transcript)
-        revised = interpret(text)
-        method = self.method
-        if revised["method"] and revised["method"] != previous["method"]:
-            method = revised["method"]
-        allowed = METHODS[method][2]
-        current = self.values()
-        updated = {
-            name: value for name, value in revised["params"].items()
-            if name in allowed and value != current.get(name)
-            and (value != previous["params"].get(name) or (method != self.method and not current.get(name)))
-        }
-        if method == self.method and not updated:
-            self.status.set("No exercise fields changed. Try a correction such as tolerance = 0.001, or edit the fields below.")
-            self.reveal_parameters()
-            return
-        parameters = {name: value for name, value in current.items() if name in allowed}
-        parameters.update(updated)
-        if "max_iter" in allowed and not parameters.get("max_iter"):
-            parameters["max_iter"] = allowed["max_iter"]
-        changed = (["method"] if method != self.method else []) + [FIELD_LABELS[name] for name in updated]
-        self.show_method(method, parameters)
         self.applied_transcript = text
-        self.status.set(f"Updated {', '.join(changed)}. Review the fields before solving.")
+        self.show_method(result["method"], result["params"])
+        missing = [FIELD_LABELS[name] for name in METHODS[self.method][2]
+                   if not str(result["params"].get(name, "")).strip()]
+        if missing:
+            self.status.set("Fill in the missing fields before solving: " + ", ".join(missing) + ".")
+        else:
+            self.status.set("Exercise applied. Review the method and values before solving.")
         self.reveal_parameters()
 
     def reveal_parameters(self):
@@ -498,19 +502,24 @@ class MathToolbox(tk.Tk):
         self.media = None
         self.preview_row.pack_forget()
         self.recognition_controls.pack_forget()
-        self.applied_transcript = None
+        self.clear_media_exercise()
+        self.media_caption.configure(text="Preparing sample audio.")
+        self.status.set("Preparing the voice sample. Transcription starts when you choose a recognizer.")
         text = (SAMPLES / transcript).read_text(encoding="utf-8").strip()
-        self.display_transcript(text)
-        self.apply_text()
-        self.media_caption.configure(text="Sample transcript ready")
-        self.status.set("Sample ready to review. Preparing optional voice playback…")
         Thread(target=self.practice_audio_worker, args=(self.revision, filename, text), daemon=True).start()
 
     def practice_audio_worker(self, ticket, filename, text):
         audio = synthesize_practice_audio(text)
         self.jobs.put((ticket, {"sample_audio": audio, "filename": filename}, None))
 
-    def stage_media(self, path, *, keep_transcript=False):
+    def clear_media_exercise(self):
+        self.applied_transcript = None
+        self.transcript.delete("1.0", "end")
+        self.text_area.pack_forget()
+        # A new file must not leave the previous exercise ready to confirm.
+        self.show_method(self.method, {})
+
+    def stage_media(self, path):
         try:
             with path.open("rb") as source:
                 content = source.read(MEDIA_LIMIT + 1)
@@ -522,10 +531,7 @@ class MathToolbox(tk.Tk):
             self.status.set(str(exc))
             return
         self.revision += 1
-        if not keep_transcript:
-            self.invalidate()
-            self.applied_transcript = None
-            self.text_area.pack_forget()
+        self.clear_media_exercise()
         self.media = (path, content)
         name = f"{path.name}  ·  {duration:.1f}s" if duration is not None else path.name
         self.media_caption.configure(text=name)
@@ -642,7 +648,10 @@ class MathToolbox(tk.Tk):
         self.invalidate()
         self.gemini_button.configure(state="disabled")
         self.windows_button.configure(state="disabled")
-        self.status.set("Recognizing exercise…")
+        if use_gemini and mode == "voice":
+            self.status.set("Gemini is transcribing the selected audio.")
+        else:
+            self.status.set("Recognizing exercise…")
         Thread(target=self.recognition_worker, args=(ticket, engine), daemon=True).start()
 
     def recognition_worker(self, ticket, engine):
@@ -658,16 +667,18 @@ class MathToolbox(tk.Tk):
                 if ticket != self.revision:
                     continue
                 if data is not None and "sample_audio" in data:
-                    if data["sample_audio"] is not None:
-                        path = Path(self.temporary.name) / data["filename"]
-                        try:
-                            path.write_bytes(data["sample_audio"])
-                        except OSError:
-                            self.status.set("Sample transcript ready. Could not save the voice clip.")
-                        else:
-                            self.stage_media(path, keep_transcript=True)
-                    elif self.status.get().startswith("Sample ready to review"):
-                        self.status.set("Sample transcript ready. Voice playback is unavailable in this Windows session.")
+                    if data["sample_audio"] is None:
+                        self.media_caption.configure(text="Sample audio unavailable.")
+                        self.status.set("Windows could not create this voice sample. Record your voice or upload a WAV.")
+                        continue
+                    path = Path(self.temporary.name) / data["filename"]
+                    try:
+                        path.write_bytes(data["sample_audio"])
+                    except OSError:
+                        self.media_caption.configure(text="Sample audio unavailable.")
+                        self.status.set("The voice sample could not be saved. Record your voice or upload a WAV.")
+                    else:
+                        self.stage_media(path)
                     continue
                 self.gemini_button.configure(state="normal")
                 self.windows_button.configure(state="normal" if os.name=="nt" else "disabled")
@@ -679,7 +690,7 @@ class MathToolbox(tk.Tk):
                     self.applied_transcript = data["source"].strip()
         except Empty:
             pass
-        self.after(80, self.poll_jobs)
+        self.poll_job_timer = self.after(80, self.poll_jobs)
 
     def display_transcript(self, text):
         self.text_area.pack(fill="x", pady=(5, 0))
@@ -687,7 +698,8 @@ class MathToolbox(tk.Tk):
         self.transcript.insert("1.0", text)
 
     def run_solver(self):
-        if not self.ready_to_solve.get():
+        if not self.can_solve():
+            self.status.set("Apply any transcript edits, fill in missing fields, and review the exercise first.")
             return
         try:
             data = solve(self.method, self.values())
@@ -860,6 +872,7 @@ class MathToolbox(tk.Tk):
                 self.status.set(str(exc))
 
     def close_app(self):
+        self.after_cancel(self.poll_job_timer)
         self.recording.close()
         if os.name == "nt":
             import winsound

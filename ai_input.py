@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 
 from expressions import make_function_from_string
+from method_catalog import METHODS as CATALOG
 
 BASE = Path(__file__).resolve().parent
 NUM = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?"
@@ -63,7 +64,11 @@ def interpret(source):
     text = re.sub(r'(\d)[ \t]+point((?:[ \t]+\d)+)',
                   lambda match: match[1] + "." + "".join(match[2].split()), text)
     text = re.sub(r'\bnegative\s+', "-", text)
-    method = next((name for pattern,name in METHODS if re.search(pattern,text)),None)
+    # Prefer an explicit method label over incidental words in the exercise.
+    heading = re.search(r"(?m)^\s*(?:numerical\s+)?method\s*:\s*([^\n]+)", text)
+    method = next((name for pattern,name in METHODS if heading and re.search(pattern,heading[1])),None)
+    if method is None:
+        method = next((name for pattern,name in METHODS if re.search(pattern,text)),None)
     params = {}
     intervals = list(re.finditer(rf'\b(?:between|from|on the interval)\s+({NUM})\s+(?:and|to)\s+({NUM})|\[\s*({NUM})\s*,\s*({NUM})\s*\]', text))
     if intervals:
@@ -98,6 +103,49 @@ def interpret(source):
     else:
         message = "Check the interpretation against the source and fill in any missing fields."
     return dict(method=method, params=params, message=message)
+
+
+def prepare_exercise_update(text, old_text, selected_method, current):
+    """Apply one replacement exercise, or an explicitly partial correction."""
+    text = text.strip()
+    headers = re.findall(r"(?im)^\s*(?:numerical\s+)?method\s*:\s*([^\n]+)", text)
+    if len(headers) > 1:
+        raise ValueError("More than one method is listed. Apply one exercise at a time.")
+    if old_text and text == old_text:
+        parsed = interpret(text)
+        if parsed["method"] in (None, selected_method):
+            # Recognition or a previous apply already populated this source.
+            return dict(method=selected_method, params=dict(current))
+
+    parsed = interpret(text)
+    suffix = text[len(old_text):].strip() if old_text and text.startswith(old_text) else ""
+    candidate = suffix or text
+    correction_text = re.sub(r"^(?:correction|change|update)\s*:?\s+", "", candidate, flags=re.I)
+    correction = interpret(correction_text)
+    primary = {"f", "matrix", "data", "exact"}
+    marked = correction_text != candidate
+    partial = bool(old_text and correction["method"] is None and correction["params"]
+                   and (marked or (bool(suffix) and len(correction["params"]) <= 2)
+                        or (not (primary & correction["params"].keys())
+                            and len(candidate.splitlines()) == 1)))
+    if partial:
+        method = selected_method
+        source_params = correction["params"]
+        params = dict(current)
+    else:
+        method = parsed["method"] or selected_method
+        source_params = parsed["params"]
+        # Never carry values into a replacement exercise, even for the same method.
+        params = {}
+    fields = CATALOG[method][2]
+    applied = {key: value for key, value in source_params.items() if key in fields}
+    if not applied:
+        raise ValueError("No usable exercise values found. Check the text and method, then apply again.")
+    params = {key: value for key, value in params.items() if key in fields}
+    params.update(applied)
+    if "max_iter" in fields and not params.get("max_iter"):
+        params["max_iter"] = fields["max_iter"]
+    return dict(method=method, params=params)
 
 
 def media_format(mode, media):
